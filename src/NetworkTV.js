@@ -31,20 +31,6 @@ const API_RETRY_MS = [15000, 30000, 60000, 120000, 300000]
 const UNREACHABLE_POLLS_BEFORE_SEARCH = 8
 const SEARCH_INTERVAL_MS = 5 * 60 * 1000
 const VOLUME_HOLD_MS = 2000
-// The TV starts its screen saver after about 5 minutes of a still picture, and only
-// a key press gets rid of it. An arrow key does, and doesn't show anything otherwise.
-const SCREEN_SAVER_KEY = "CursorUp"
-// Counted from the last key the TV got from here, of any kind, rather than from when
-// the app started, so restarting the app or waking the PC can't leave a gap.
-const SCREEN_SAVER_KEY_INTERVAL_MS = 3 * 60 * 1000
-// A key doesn't stop the logo coming back after a few minutes of a still picture, it
-// only clears it, and nothing the TV reports shows when it's up. So with the backup
-// link, which doesn't load the API, a key goes every 5 seconds and the logo can only
-// flash. Just under the check interval, so a key that took a moment still counts as due.
-const SCREEN_SAVER_KEY_BACKUP_INTERVAL_MS = 4500
-const SCREEN_SAVER_CHECK_MS = 5000
-// Sent more than once when the screens return, since the TV may still be settling
-const SCREEN_SAVER_WAKE_KEYS_MS = [0, 5000, 15000]
 const SCREENS_OFF_DEFAULT_MINUTES = 5
 // How often what the TV is showing is checked, while it's on and the screens are on
 const INPUT_CHECK_MS = 1000
@@ -155,8 +141,6 @@ class NetworkTV extends EventEmitter {
         this.inputTimer = null
         this.checkingInput = false
         this.screensOn = true
-        this.screenSaverTimer = null
-        this.screenSaverWakeTimers = []
         this.screensOffTimer = null
         this.wakeRetryTimer = null
         this.standbySentAt = 0
@@ -238,8 +222,6 @@ class NetworkTV extends EventEmitter {
     restartPolling() {
         clearTimeout(this.pollTimer)
         this.pollTimer = null
-        clearInterval(this.screenSaverTimer)
-        this.screenSaverTimer = setInterval(() => this.sendScreenSaverKeyIfDue(), SCREEN_SAVER_CHECK_MS)
         clearInterval(this.diagnosticsTimer)
         this.diagnosticsTimer = setInterval(() => this.logSnapshot("timer"), DIAGNOSTICS_EVERY_MS)
         clearInterval(this.inputTimer)
@@ -250,9 +232,6 @@ class NetworkTV extends EventEmitter {
     stop() {
         clearTimeout(this.pollTimer)
         this.pollTimer = null
-        clearInterval(this.screenSaverTimer)
-        this.screenSaverTimer = null
-        this.cancelScreenSaverWakeKeys()
         clearTimeout(this.screensOffTimer)
         this.screensOffTimer = null
         clearTimeout(this.wakeRetryTimer)
@@ -309,7 +288,6 @@ class NetworkTV extends EventEmitter {
             wakeOnStartup: !!this.config.wakeOnStartup,
             standbyOnShutdown: !!this.config.standbyOnShutdown,
             followSleep: this.config.followSleep !== false,
-            keepScreenSaverAway: this.config.keepScreenSaverAway !== false,
             followInput: this.followInput,
             screensOffStandbyMinutes: this.screensOffMinutes,
             ambilightStyles: AMBILIGHT_STYLES.map(({ id, group, name }) => ({ id, group, name })),
@@ -387,11 +365,6 @@ class NetworkTV extends EventEmitter {
         const left = (!on && this.screensOn)
         this.screensOn = on
         if (returned || left) this.note("screens", { on, power: this.tracker.state })
-        if (returned) {
-            this.sendScreenSaverWakeKeys()
-        } else if (!on) {
-            this.cancelScreenSaverWakeKeys()
-        }
         if (on) {
             clearTimeout(this.screensOffTimer)
             this.screensOffTimer = null
@@ -446,26 +419,6 @@ class NetworkTV extends EventEmitter {
             this.wakeAfterSleep = false
             this.startScreensOffTimer()
         }
-    }
-
-    // Why the screen saver key isn't being sent, or null when it should be
-    screenSaverSkipReason() {
-        if (!this.isPaired) return "not paired"
-        if (this.config.keepScreenSaverAway === false) return "turned off"
-        if (!this.screensOn) return "screens off"
-        if (this.tracker.state !== "on") return `tv ${this.tracker.state}`
-        // It shouldn't get keys while it's still coming up
-        if (this.wakeAfterSleep) return "waiting for the screens to wake it"
-        if (Date.now() < this.wakingUntil) return "tv waking"
-        if (this.apiDown && !this.tv.hasBackup) return "api down"
-        // Nothing from this PC is on it, so it's being used for something else
-        if (this.status.displayActive === false) return "display disconnected"
-        // An arrow key would move around the TV's own home screen and apps
-        if (this.status.showing === "tv") return "tv showing its own screens"
-        // Not known yet, so wait a little for the first check rather than risk it
-        if (this.status.showing === null && this.onSince && Date.now() - this.onSince < 10000) return "checking what the tv shows"
-        if (this.tv?.backupChannelState === "launcher") return "tv home screen"
-        return null
     }
 
     // Asked every second. Only while the TV is on, the screens are on and the API is
@@ -540,56 +493,6 @@ class NetworkTV extends EventEmitter {
         }
     }
 
-    shouldSendScreenSaverKey() {
-        return !this.screenSaverSkipReason()
-    }
-
-    async sendScreenSaverKey() {
-        // Logged when it changes, so the log shows any stretch without keys and why
-        const skipped = this.screenSaverSkipReason()
-        if (skipped !== (this.lastScreenSaverSkip ?? null)) {
-            this.note("saver", skipped ? { skipped } : { sending: true })
-            this.lastScreenSaverSkip = skipped
-        }
-        if (skipped) return
-        try {
-            const { via } = await this.sendKey(SCREEN_SAVER_KEY, { preferBackup: true }) ?? {}
-            if (via !== this.lastScreenSaverVia) {
-                this.note("saver.via", { via })
-                this.lastScreenSaverVia = via
-            }
-            // Every minute over the backup would bury everything else in the session log
-            if (via !== "backup") console.log("NetworkTV: sent the screen saver key")
-        } catch (e) {
-            console.log("NetworkTV: couldn't send the screen saver key:", e.message)
-            this.note("saver.failed", { error: e.message })
-        }
-    }
-
-    // Nothing is known about keys from before the app started, so the first one goes
-    // out as soon as the TV is seen on
-    async sendScreenSaverKeyIfDue() {
-        // One that's still on its way counts too
-        const interval = (this.tv?.hasBackup ? SCREEN_SAVER_KEY_BACKUP_INTERVAL_MS : SCREEN_SAVER_KEY_INTERVAL_MS)
-        if (this.sendingScreenSaverKey || Date.now() - (this.lastKeyAt ?? 0) < interval) return
-        this.sendingScreenSaverKey = true
-        try {
-            await this.sendScreenSaverKey()
-        } finally {
-            this.sendingScreenSaverKey = false
-        }
-    }
-
-    sendScreenSaverWakeKeys() {
-        this.cancelScreenSaverWakeKeys()
-        this.screenSaverWakeTimers = SCREEN_SAVER_WAKE_KEYS_MS.map(delay => setTimeout(() => this.sendScreenSaverKey(), delay))
-    }
-
-    cancelScreenSaverWakeKeys() {
-        this.screenSaverWakeTimers.forEach(timer => clearTimeout(timer))
-        this.screenSaverWakeTimers = []
-    }
-
     isStateReadDue(now = Date.now()) {
         if (!this.health.canCheck(now)) return false
         if (this.health.failures) return true
@@ -628,7 +531,6 @@ class NetworkTV extends EventEmitter {
             this.setPower(true).catch(e => console.log("NetworkTV: couldn't wake the TV:", e.message))
         }
         if (power === "on") {
-            this.onSince = Date.now()
             this.wakingUntil = 0
             this.readStateSoon()
         }
@@ -744,7 +646,6 @@ class NetworkTV extends EventEmitter {
             const result = await send(tv, { apiDown: this.apiDown })
             // It tells nothing about the API, unless it's the API that just refused it
             if (result?.via === "backup") {
-                // Screen saver keys go this way by choice every minute, which isn't news
                 if (result.apiError || this.apiDown) console.log("NetworkTV: sent over the backup link")
                 if (result.apiError) this.noteApiFailure(result.apiError)
                 return result
@@ -1097,7 +998,6 @@ class NetworkTV extends EventEmitter {
 
     async toggleMute() {
         await this.apiCommand((tv, options) => tv.sendKey("Mute", options))
-        this.lastKeyAt = Date.now()
         // During an outage it can't be read, so it isn't guessed at
         if (this.status.muted !== null) this.setStatus({ muted: !this.status.muted })
     }
@@ -1119,14 +1019,10 @@ class NetworkTV extends EventEmitter {
 
     async pressButton(button) {
         await this.apiCommand((tv, options) => tv.pressButton(button, options))
-        this.lastKeyAt = Date.now()
     }
 
     async sendKey(key, { preferBackup = false } = {}) {
-        const result = await this.apiCommand((tv, options) => tv.sendKey(key, { ...options, preferBackup }))
-        // Any key keeps the screen saver away, so the next screen saver key can wait
-        this.lastKeyAt = Date.now()
-        return result
+        return this.apiCommand((tv, options) => tv.sendKey(key, { ...options, preferBackup }))
     }
 
     //

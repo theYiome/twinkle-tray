@@ -147,7 +147,6 @@ function PairedTV({ T, tv, displays }) {
                     {[1, 5, 15, 30].map(minutes => <option key={minutes} value={minutes}>{T.t("SETTINGS_TV_SCREENS_OFF_MINUTES", minutes)}</option>)}
                 </select>
             )} />
-            <SettingsOption title={T.t("SETTINGS_TV_SAVER_TITLE")} description={T.t("SETTINGS_TV_SAVER_DESC")} tooltip={T.t("SETTINGS_TV_SAVER_TIP")} input={toggle("keepScreenSaverAway", tv.keepScreenSaverAway)} />
             <SettingsOption title={T.t("SETTINGS_TV_AUTO_TITLE")} description={T.t("SETTINGS_TV_AUTO_DESC")} tooltip={T.t("SETTINGS_TV_AUTO_TIP")} input={toggle("autoDisconnect", tv.autoDisconnect)} />
             <SettingsOption title={T.t("SETTINGS_TV_INPUT_TITLE")} description={T.t("SETTINGS_TV_INPUT_DESC")} tooltip={T.t("SETTINGS_TV_INPUT_TIP")} input={toggle("followInput", tv.followInput)} />
             <BackupLink T={T} tv={tv} />

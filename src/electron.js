@@ -4123,12 +4123,11 @@ const displayControlCommands = {
   "tv.pairStart": ({ host }) => networkTV.startPairing(host),
   "tv.pairFinish": ({ pin }) => networkTV.finishPairing(pin),
   "tv.forget": () => networkTV.forget(),
-  "tv.setOptions": ({ autoDisconnect, followInput, displayPath, wakeOnStartup, standbyOnShutdown, followSleep, keepScreenSaverAway, screensOffStandbyMinutes }) => {
+  "tv.setOptions": ({ autoDisconnect, followInput, displayPath, wakeOnStartup, standbyOnShutdown, followSleep, screensOffStandbyMinutes }) => {
     const changes = {}
     if (followInput !== undefined) changes.followInput = !!followInput
     if (screensOffStandbyMinutes !== undefined) changes.screensOffStandbyMinutes = Math.max(0, Number(screensOffStandbyMinutes) || 0)
     if (followSleep !== undefined) changes.followSleep = !!followSleep
-    if (keepScreenSaverAway !== undefined) changes.keepScreenSaverAway = !!keepScreenSaverAway
     if (autoDisconnect !== undefined) changes.autoDisconnect = !!autoDisconnect
     if (wakeOnStartup !== undefined) changes.wakeOnStartup = !!wakeOnStartup
     if (standbyOnShutdown !== undefined) changes.standbyOnShutdown = !!standbyOnShutdown
@@ -4255,7 +4254,6 @@ powerMonitor.on("resume", () => {
 })
 powerMonitor.on("unlock-screen", () => {
   networkTV.handleDisplayOn()
-  networkTV.sendScreenSaverWakeKeys()
   resyncNightLight()
 })
 
