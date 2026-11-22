@@ -63,16 +63,31 @@ export default function NetworkTVCard({ T }) {
 
     const sendVolume = useLatestSender(level => run("tv.volume", { level }))
     const sendDim = useLatestSender(level => run("display.dim", { key: display?.key, level }))
+    const sendBrightness = useLatestSender(level => run("tv.brightness", { level }))
+    const sendServiceValue = useLatestSender(({ id, value }) => run("tv.serviceControl", { id, value }))
 
     const tv = control?.tv
     if (!tv?.paired) return null
+
+    // The TV's own control service, when it's connected. Its controls are found by role.
+    const service = (tv.service?.status === "connected" ? tv.service : null)
+    const serviceControl = role => service?.controls.find(entry => entry.role === role && entry.writable !== false) ?? null
+    const serviceValue = entry => (entry ? service.values[entry.id] : undefined)
+    const setServiceValue = (entry, value) => run("tv.serviceControl", { id: entry.id, value })
+    const ownBrightness = (tv.ownBrightness ? serviceControl("brightness") : null)
+    const pictureMode = serviceControl("picture_mode")
+    const screenOff = serviceControl("screen_off")
+    const serviceMute = serviceControl("mute")
+    // Only when the TV's API doesn't give the volume, so there's never two sliders
+    const serviceVolume = (tv.volume === null ? serviceControl("volume") : null)
+    const canShowPC = (tv.showing === "tv" && !!serviceControl("input"))
 
     const display = control.displays?.find(entry => entry.devicePath === tv.displayPath)
     const isOn = tvIsOn(tv)
     const controlsUnavailable = tv.api === "down" || tv.api === "unauthorized"
     const unavailableReason = (controlsUnavailable ? T.t("PANEL_TV_UNAVAILABLE") : false)
     // Keys can still go over the backup link, but reading and setting things can't
-    const usingBackup = (controlsUnavailable && tv.backupPaired)
+    const usingBackup = (controlsUnavailable && (tv.backupPaired || !!service))
     const keysReason = (usingBackup ? false : unavailableReason)
     const keysOffReason = (isOn ? keysReason : T.t("PANEL_TV_STATUS_STANDBY"))
     const failedAt = tv.standbyFailure && new Date(tv.standbyFailure.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })
@@ -104,6 +119,17 @@ export default function NetworkTVCard({ T }) {
                     {display?.active && display.hdr !== "unsupported" ? <IconButton icon="&#xE790;" label={T.t("PANEL_TV_HDR")} active={display.hdr === "on"} onClick={() => run("display.setHDR", { key: display.key, on: display.hdr !== "on" })} /> : null}
                     <IconButton icon="&#xE793;" label={T.t("PANEL_TV_AMBILIGHT")} active={!!tv.ambilight} expanded={showAmbilight} disabledReason={unavailableReason} onClick={() => toggleSheet("ambilight")} />
                     <IconButton icon="&#xE7C2;" label={T.t("PANEL_TV_REMOTE")} expanded={showRemote} disabledReason={keysReason} onClick={() => toggleSheet("remote")} />
+                    {screenOff ? <IconButton icon="&#xE708;" label={screenOff.label || T.t("PANEL_TV_SCREEN_OFF")} active={!!serviceValue(screenOff)} onClick={() => setServiceValue(screenOff, !serviceValue(screenOff))} /> : null}
+                    {canShowPC ? <IconButton icon="&#xE7F8;" label={T.t("PANEL_TV_SHOW_PC")} onClick={() => run("tv.showPC")} /> : null}
+                </div>
+            ) : null}
+            {ready && pictureMode ? (
+                <div className="feature-row" title={pictureMode.label}>
+                    <div className="feature-icon"><span className="icon vfix">&#xE790;</span></div>
+                    <select className="tv-select" aria-label={pictureMode.label} value={serviceValue(pictureMode) ?? ""} onChange={e => setServiceValue(pictureMode, e.target.value)}>
+                        {serviceValue(pictureMode) === undefined ? <option value="">{pictureMode.label}</option> : null}
+                        {(pictureMode.options ?? []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
                 </div>
             ) : null}
             {showRemote ? (
@@ -145,17 +171,35 @@ export default function NetworkTVCard({ T }) {
                     <Slider label={T.t("PANEL_TV_VOLUME")} level={tv.volume} min={tv.volumeMin} max={tv.volumeMax} onChange={sendVolume} scrollAmount={1} syncLevel={true} />
                 </div>
             ) : null}
-            {display?.active ? (
+            {ready && serviceVolume && serviceValue(serviceVolume) !== undefined ? (
+                <div className="feature-row" title={serviceVolume.label || T.t("PANEL_TV_VOLUME")}>
+                    <div className="feature-icon">
+                        {serviceMute ? (
+                            <IconButton icon={serviceValue(serviceMute) ? "&#xE74F;" : "&#xE767;"} label={serviceValue(serviceMute) ? T.t("PANEL_TV_UNMUTE") : T.t("PANEL_TV_MUTE")} active={!!serviceValue(serviceMute)} onClick={() => setServiceValue(serviceMute, !serviceValue(serviceMute))} />
+                        ) : <span className="icon vfix">&#xE767;</span>}
+                    </div>
+                    <Slider label={serviceVolume.label || T.t("PANEL_TV_VOLUME")} level={serviceValue(serviceVolume)} min={serviceVolume.min ?? 0} max={serviceVolume.max ?? 100} onChange={value => sendServiceValue({ id: serviceVolume.id, value })} scrollAmount={serviceVolume.step || 1} syncLevel={true} />
+                </div>
+            ) : null}
+            {ready && ownBrightness && serviceValue(ownBrightness) !== undefined ? (
+                <div className="feature-row" title={T.t("PANEL_TV_BRIGHTNESS_TIP", ownBrightness.label)}>
+                    <div className="feature-icon"><span className="icon vfix">&#xE706;</span></div>
+                    <Slider label={ownBrightness.label || T.t("PANEL_TV_BRIGHTNESS")} level={serviceValue(ownBrightness)} min={ownBrightness.min ?? 0} max={ownBrightness.max ?? 100} onChange={sendBrightness} scrollAmount={window.settings?.scrollFlyoutAmount} syncLevel={true} />
+                </div>
+            ) : null}
+            {display?.active && !ownBrightness ? (
                 <div className="feature-row" title={T.t("PANEL_TV_DIM")}>
                     <div className="feature-icon"><span className="icon vfix">&#xE706;</span></div>
                     <Slider label={T.t("PANEL_TV_DIM")} level={display.dim} min={5} max={100} onChange={sendDim} scrollAmount={window.settings?.scrollFlyoutAmount} syncLevel={true} />
                 </div>
             ) : null}
-            {display?.active && display.dimLimitedTo ? <PanelStatus text={T.t("PANEL_DIM_LIMITED", display.dimLimitedTo)} details={T.t("PANEL_DIM_LIMITED_NOTE")} /> : null}
+            {display?.active && !ownBrightness && display.dimLimitedTo ?<PanelStatus text={T.t("PANEL_DIM_LIMITED", display.dimLimitedTo)} details={T.t("PANEL_DIM_LIMITED_NOTE")} /> : null}
             {display?.mirroredWith?.length ? <PanelStatus text={T.t("SETTINGS_DISPLAYS_MIRRORED", display.mirroredWith.join(", "))} details={T.t("PANEL_TV_MIRROR_NOTE", display.mirroredWith.join(", "))} /> : null}
             {tv.disconnectedAutomatically ? <PanelStatus text={T.t("PANEL_TV_AUTO_SHORT")} details={T.t("PANEL_TV_AUTO_NOTE")} /> : null}
             {tv.api === "unauthorized" ? <PanelStatus severity="warning" text={T.t("PANEL_TV_UNAUTHORIZED_SHORT")} details={T.t("PANEL_TV_UNAUTHORIZED")} /> : null}
-            {isOn && tv.api === "down" ? <PanelStatus severity="warning" text={tv.backupPaired ? T.t("PANEL_TV_USING_BACKUP") : T.t("PANEL_TV_UNAVAILABLE")} details={tv.backupPaired ? T.t("PANEL_TV_USING_BACKUP_NOTE") : T.t("PANEL_TV_API_DOWN")} /> : null}
+            {isOn && tv.api === "down" ? (service
+                ? <PanelStatus severity="warning" text={T.t("PANEL_TV_USING_SERVICE")} details={T.t("PANEL_TV_USING_SERVICE_NOTE")} />
+                : <PanelStatus severity="warning" text={tv.backupPaired ? T.t("PANEL_TV_USING_BACKUP") : T.t("PANEL_TV_UNAVAILABLE")} details={tv.backupPaired ? T.t("PANEL_TV_USING_BACKUP_NOTE") : T.t("PANEL_TV_API_DOWN")} />) : null}
             {tv.standbyFailure ? (
                 <PanelStatus
                     severity="error"

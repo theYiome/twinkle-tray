@@ -121,6 +121,62 @@ function BackupLink({ T, tv }) {
     )
 }
 
+// The TV's own control service. The token goes to the app and never comes back.
+function DisplayService({ T, tv }) {
+    const service = tv.service ?? {}
+    const [host, setHost] = useState(service.host ?? "")
+    const [port, setPort] = useState(service.port ?? "")
+    const [token, setToken] = useState("")
+    const [note, setNote] = useState(false)
+    const [busy, setBusy] = useState(false)
+
+    const run = async (command, args, onDone) => {
+        setBusy(true)
+        setNote(false)
+        const response = await send(command, args)
+        setBusy(false)
+        if (!response.ok) return setNote({ text: response.error })
+        onDone?.(response.result)
+    }
+    const save = () => run("tv.serviceConfigure", { host, port, ...(token.trim() ? { token } : {}) }, () => setToken(""))
+    const test = () => run("tv.serviceTest", { host, port, token }, result => setNote({
+        text: T.t(`SETTINGS_TV_SERVICE_TEST_${result.status === "connected" ? "OK" : result.status === "unauthorized" ? "TOKEN" : "OFFLINE"}`, result.info?.name ?? ""),
+        tooltip: result.error ?? (result.info ? `${result.info.name} ${result.info.model ?? ""} ${result.info.service_version ?? ""}`.trim() : "")
+    }))
+    const button = (label, onClick, primary) => <a className={`button${primary ? " button-primary" : ""}`} aria-disabled={busy} onClick={busy ? undefined : onClick}>{label}</a>
+
+    const statusKey = { connected: "ON", connecting: "CONNECTING", offline: "OFFLINE", unauthorized: "TOKEN", off: "OFF" }[service.status] ?? "OFF"
+    const status = (!service.tokenSet ? T.t("SETTINGS_TV_SERVICE_DESC") : T.t(`SETTINGS_TV_SERVICE_${statusKey}`, service.name ?? ""))
+    const statusTip = [T.t("SETTINGS_TV_SERVICE_TIP"), service.error, service.version ? `v${service.version}` : null].filter(Boolean).join("\n\n")
+    const hasBrightness = service.controls?.some(control => control.role === "brightness")
+
+    return (
+        <SettingsOption title={T.t("SETTINGS_TV_SERVICE_TITLE")} description={status} tooltip={statusTip} expandable={true} startExpanded={!service.tokenSet || service.status !== "connected"}>
+            <SettingsChild>
+                <div className="input-row display-control-row">
+                    <input type="text" value={host} aria-label={T.t("SETTINGS_TV_SERVICE_ADDRESS")} placeholder={service.defaultHost || T.t("SETTINGS_TV_SERVICE_ADDRESS")} title={T.t("SETTINGS_TV_SERVICE_ADDRESS_TIP")} onChange={e => setHost(e.target.value)} />
+                    <input type="number" min="1" max="65535" value={port} aria-label={T.t("SETTINGS_TV_SERVICE_PORT")} placeholder={T.t("SETTINGS_TV_SERVICE_PORT")} style={{ width: "90px" }} onChange={e => setPort(e.target.value)} />
+                </div>
+                <div className="input-row display-control-row">
+                    <input type="password" autoComplete="off" value={token} aria-label={T.t("SETTINGS_TV_SERVICE_TOKEN")} placeholder={service.tokenSet ? T.t("SETTINGS_TV_SERVICE_TOKEN_SAVED") : T.t("SETTINGS_TV_SERVICE_TOKEN")} title={T.t("SETTINGS_TV_SERVICE_TOKEN_TIP")} onChange={e => setToken(e.target.value)} />
+                    {button(T.t("SETTINGS_TV_SERVICE_SAVE"), save, true)}
+                    {button(T.t("SETTINGS_TV_SERVICE_TEST"), test)}
+                    {service.tokenSet ? button(T.t("SETTINGS_TV_SERVICE_REMOVE"), () => run("tv.serviceConfigure", { token: "" })) : null}
+                </div>
+                {note ? <div className="option-description" title={note.tooltip || undefined}>{note.text}</div> : null}
+            </SettingsChild>
+            {hasBrightness ? (
+                <SettingsChild title={T.t("SETTINGS_TV_OWN_BRIGHTNESS_TITLE")} tooltip={T.t("SETTINGS_TV_OWN_BRIGHTNESS_TIP")} input={(
+                    <div className="inputToggle-generic" data-textside="right">
+                        <input type="checkbox" checked={tv.useOwnBrightness} data-checked={tv.useOwnBrightness} onChange={e => send("tv.setOptions", { useOwnBrightness: e.target.checked })} />
+                        <div className="text">{tv.useOwnBrightness ? T.t("GENERIC_ON") : T.t("GENERIC_OFF")}</div>
+                    </div>
+                )} />
+            ) : null}
+        </SettingsOption>
+    )
+}
+
 function PairedTV({ T, tv, displays }) {
     const toggle = (setting, checked) => (
         <div className="inputToggle-generic" data-textside="right">
@@ -149,6 +205,7 @@ function PairedTV({ T, tv, displays }) {
             )} />
             <SettingsOption title={T.t("SETTINGS_TV_AUTO_TITLE")} description={T.t("SETTINGS_TV_AUTO_DESC")} tooltip={T.t("SETTINGS_TV_AUTO_TIP")} input={toggle("autoDisconnect", tv.autoDisconnect)} />
             <SettingsOption title={T.t("SETTINGS_TV_INPUT_TITLE")} description={T.t("SETTINGS_TV_INPUT_DESC")} tooltip={T.t("SETTINGS_TV_INPUT_TIP")} input={toggle("followInput", tv.followInput)} />
+            <DisplayService T={T} tv={tv} />
             <BackupLink T={T} tv={tv} />
             <SettingsOption title={T.t("SETTINGS_TV_LOG_TITLE")} tooltip={T.t("SETTINGS_TV_LOG_TIP")} input={<a className="button" onClick={() => send("tv.openDiagnostics")}>{T.t("SETTINGS_TV_LOG_OPEN")}</a>} />
         </>
