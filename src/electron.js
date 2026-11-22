@@ -3880,6 +3880,8 @@ const networkTV = new NetworkTV({
   },
   loadCredentials: () => readDisplayControlSecrets().tv,
   saveCredentials: tv => writeDisplayControlSecrets({ tv }),
+  loadServiceToken: () => readDisplayControlSecrets().tvService?.token ?? null,
+  saveServiceToken: token => writeDisplayControlSecrets({ tvService: (token ? { token } : null) }),
   displays: {
     list: () => w32disp.listDisplayTargets(),
     setActive: args => w32disp.setDisplayActive(args)
@@ -3887,6 +3889,11 @@ const networkTV = new NetworkTV({
 })
 networkTV.on("changed", () => sendDisplayControlState())
 networkTV.on("display-changed", () => refreshDisplayControl())
+// While the TV's own brightness is used, the picture sent to it isn't dimmed as well
+networkTV.on("own-brightness", () => {
+  applyDisplayDimming()
+  sendDisplayControlState()
+})
 
 function displayKeyFromPath(devicePath) {
   return devicePath.split("#")[2]?.split("_")[0] ?? devicePath
@@ -3966,6 +3973,7 @@ function applyDisplayDimming(active = displayTargets.filter(target => target.act
   displayDimmer.apply(active.map(target => {
     const key = displayKeyFromPath(target.devicePath)
     const monitor = findMonitorByKey(key)
+    const ownBrightness = (networkTV.usesOwnBrightness && target.devicePath === settings.networkTV?.displayPath)
     return {
       key,
       // A display whose own brightness is its gamma ramp is left to that
@@ -3973,7 +3981,7 @@ function applyDisplayDimming(active = displayTargets.filter(target => target.act
       monitorId: monitor?.id,
       hdr: monitor?.hdr === "active",
       sdrLevel: monitor?.sdrLevel,
-      level: combineDimLevels(settings.displayDimLevels?.[key] ?? 100, settings.extendedDimLevels?.[key] ?? 100)
+      level: combineDimLevels((ownBrightness ? 100 : settings.displayDimLevels?.[key] ?? 100), settings.extendedDimLevels?.[key] ?? 100)
     }
   }))
 }
@@ -4123,8 +4131,9 @@ const displayControlCommands = {
   "tv.pairStart": ({ host }) => networkTV.startPairing(host),
   "tv.pairFinish": ({ pin }) => networkTV.finishPairing(pin),
   "tv.forget": () => networkTV.forget(),
-  "tv.setOptions": ({ autoDisconnect, followInput, displayPath, wakeOnStartup, standbyOnShutdown, followSleep, screensOffStandbyMinutes }) => {
+  "tv.setOptions": ({ autoDisconnect, followInput, displayPath, wakeOnStartup, standbyOnShutdown, followSleep, screensOffStandbyMinutes, useOwnBrightness }) => {
     const changes = {}
+    if (useOwnBrightness !== undefined) changes.useOwnBrightness = !!useOwnBrightness
     if (followInput !== undefined) changes.followInput = !!followInput
     if (screensOffStandbyMinutes !== undefined) changes.screensOffStandbyMinutes = Math.max(0, Number(screensOffStandbyMinutes) || 0)
     if (followSleep !== undefined) changes.followSleep = !!followSleep
@@ -4134,8 +4143,16 @@ const displayControlCommands = {
     if (displayPath !== undefined) changes.displayPath = displayPath
     writeSettings({ networkTV: Object.assign({}, settings.networkTV, changes) }, false)
     if (screensOffStandbyMinutes !== undefined) networkTV.startScreensOffTimer()
+    if (useOwnBrightness !== undefined) networkTV.updateOwnBrightness()
     return networkTV.readDisplay()
   },
+  // The token is only ever sent this way, never back
+  "tv.serviceConfigure": ({ host, port, token }) => networkTV.setServiceOptions({ host, port, token }),
+  "tv.serviceTest": ({ host, port, token }) => networkTV.testService({ host, port, token }),
+  "tv.serviceControl": ({ id, value }) => networkTV.setServiceControl(id, value),
+  "tv.serviceAction": ({ id, args }) => networkTV.runServiceAction(id, args),
+  "tv.brightness": ({ level }) => networkTV.setOwnBrightness(level),
+  "tv.showPC": () => networkTV.showPC(),
   "tv.power": ({ on }) => networkTV.setPowerWithDisplay(!!on),
   "tv.togglePower": () => networkTV.togglePower(),
   "tv.volume": ({ level }) => networkTV.setVolume(level),
@@ -4208,6 +4225,12 @@ const localAPI = new LocalAPI({
     "POST /tv/ambilight/style": ({ id }) => networkTV.setAmbilightStyle(id),
     "POST /tv/remote": ({ button }) => networkTV.pressButton(button),
     "POST /tv/key": ({ key }) => sendTVKey(key),
+    // The TV's own control service, passed through: its controls, their values, and changes
+    "GET /tv/service": () => networkTV.getServiceState(),
+    "POST /tv/service/controls/:id": ({ value }, { id }) => networkTV.setServiceControl(id, value).then(result => ({ ok: true, value: result })),
+    "POST /tv/service/actions/:id": ({ args }, { id }) => networkTV.runServiceAction(id, args ?? {}).then(() => ({ ok: true })),
+    "POST /tv/brightness": ({ level }) => networkTV.setOwnBrightness(level).then(result => ({ ok: true, value: result })),
+    "POST /tv/show-pc": () => networkTV.showPC(),
     "POST /displays/:key/connect": (body, { key }) => setDisplayActive(key, true, !!body.extend),
     "POST /displays/:key/disconnect": (body, { key }) => setDisplayActive(key, false),
     "POST /displays/:key/power": ({ on }, { key }) => setDisplayPower(key, !!on),

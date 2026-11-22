@@ -6,6 +6,7 @@ const { EventEmitter } = require("events")
 const path = require("path")
 const { Worker } = require("worker_threads")
 const { PhilipsTV, wakeOnLan, discover, AMBILIGHT_STYLES, ambilightStyleId } = require("./PhilipsTV")
+const { DisplayControlClient } = require("./DisplayControlClient")
 
 const POLL_MS = 4000
 // While the TV is changing because of something sent from here, it's checked more
@@ -133,9 +134,27 @@ function displayActionFor({ power, autoDisconnect, castSeen, displayActive, disc
 }
 
 class NetworkTV extends EventEmitter {
-    constructor({ getConfig, setConfig, loadCredentials, saveCredentials, displays, note = () => { }, diagnosticsPath = null }) {
+    constructor({ getConfig, setConfig, loadCredentials, saveCredentials, loadServiceToken = () => null, saveServiceToken = () => { }, displays, note = () => { }, diagnosticsPath = null, serviceClient = null }) {
         super()
         this.note = note
+        this.loadServiceToken = loadServiceToken
+        this.saveServiceToken = saveServiceToken
+        this.serviceToken = null
+        // The display's own control service, if it runs one. Used whenever it's connected,
+        // with the TV's API (and its backup link) as before when it isn't.
+        this.service = serviceClient ?? new DisplayControlClient({ log: note })
+        this.ownBrightness = false
+        this.service.on("status", status => {
+            if (status === "connected") this.checkInput()
+            this.updateOwnBrightness()
+            this.emit("changed")
+        })
+        this.service.on("capabilities", () => this.updateOwnBrightness())
+        this.service.on("state", changed => {
+            const input = this.service.controlFor("input")
+            if (input && input.id in changed) this.checkInput()
+            this.emit("changed")
+        })
         this.diagnosticsPath = diagnosticsPath
         this.diagnosticsTimer = null
         this.inputTimer = null
@@ -216,7 +235,110 @@ class NetworkTV extends EventEmitter {
         if (this.config.host && credentials) {
             this.tv = new PhilipsTV(this.config.host, credentials)
         }
+        this.serviceToken = this.loadServiceToken() ?? null
         this.restartPolling()
+    }
+
+    //
+    // The display's own control service
+    //
+
+    // Empty means the TV's own address
+    get serviceHost() {
+        return this.config.service?.host || this.config.host || ""
+    }
+
+    get serviceConnected() {
+        return this.service.connected
+    }
+
+    // On unless turned off: the brightness slider sets the TV's own light level
+    // instead of dimming the picture sent to it
+    get usesOwnBrightness() {
+        return this.serviceConnected && this.config.useOwnBrightness !== false && !!this.service.controlFor("brightness")
+    }
+
+    updateOwnBrightness() {
+        const own = this.usesOwnBrightness
+        if (own === this.ownBrightness) return
+        this.ownBrightness = own
+        this.emit("own-brightness", own)
+    }
+
+    startService() {
+        this.service.configure({ host: this.serviceHost, port: this.config.service?.port, token: this.serviceToken ?? "" })
+        if (!this.service.running) this.service.start()
+    }
+
+    async setServiceOptions({ host, port, token }) {
+        const service = { ...this.config.service }
+        if (host !== undefined) service.host = `${host}`.trim()
+        if (port !== undefined && port !== "" && port !== null) {
+            const number = parseInt(port)
+            if (!(number >= 1 && number <= 65535)) throw new Error("Pick a port from 1 to 65535.")
+            service.port = number
+        }
+        this.setConfig({ service })
+        if (token !== undefined) {
+            this.serviceToken = `${token}`.trim() || null
+            this.saveServiceToken(this.serviceToken)
+        }
+        this.startService()
+        this.emit("changed")
+    }
+
+    // Checks the given settings, or the saved ones, without changing anything
+    testService({ host, port, token } = {}) {
+        return this.service.test({
+            host: `${host ?? ""}`.trim() || this.serviceHost,
+            port: parseInt(port) || this.config.service?.port || undefined,
+            token: `${token ?? ""}`.trim() || this.serviceToken || ""
+        })
+    }
+
+    setServiceControl(id, value) {
+        return this.service.setControl(id, value)
+    }
+
+    runServiceAction(id, args) {
+        return this.service.runAction(id, args)
+    }
+
+    // The brightness slider, while the TV's own brightness is used
+    setOwnBrightness(level) {
+        const control = this.service.controlFor("brightness")
+        if (!this.serviceConnected || !control) throw new Error("The TV's brightness isn't available right now.")
+        return this.service.setControl(control.id, level)
+    }
+
+    // "pc" or "tv" from the service's input control, or null if it doesn't say.
+    // "other" is the TV's own home screen or an app.
+    serviceShowing() {
+        const control = this.service.controlFor("input")
+        if (!this.serviceConnected || !control) return null
+        const value = this.service.value(control.id)
+        if (value === undefined || value === null) return null
+        if (value === "other") return "tv"
+        if (this.config.pcInput !== value) this.setConfig({ pcInput: value })
+        return "pc"
+    }
+
+    // Puts the TV back on the input the PC was last seen on
+    async showPC() {
+        const control = this.service.controlFor("input")
+        if (!this.serviceConnected || !control) throw new Error("The TV's input can't be changed right now.")
+        const values = (control.options ?? []).map(option => option.value).filter(value => value !== "other")
+        const input = (values.includes(this.config.pcInput) ? this.config.pcInput : values[0])
+        if (!input) throw new Error("The TV has no input to switch to.")
+        await this.service.setControl(control.id, input)
+    }
+
+    // Remote buttons are named in camelCase here and snake_case in the service
+    serviceKey(button) {
+        const action = this.service.controlFor("remote_key")
+        if (!this.serviceConnected || !action) return null
+        const key = `${button}`.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
+        return (this.service.actionAccepts(action.id, "key", key) ? { id: action.id, key } : null)
     }
 
     restartPolling() {
@@ -226,6 +348,7 @@ class NetworkTV extends EventEmitter {
         this.diagnosticsTimer = setInterval(() => this.logSnapshot("timer"), DIAGNOSTICS_EVERY_MS)
         clearInterval(this.inputTimer)
         this.inputTimer = setInterval(() => this.checkInput(), INPUT_CHECK_MS)
+        this.startService()
         if (this.isPaired) this.poll()
     }
 
@@ -241,6 +364,7 @@ class NetworkTV extends EventEmitter {
         clearInterval(this.inputTimer)
         this.inputTimer = null
         this.tv?.closeBackup?.()
+        this.service.stop()
     }
 
     // A connection is only opened on the backup link if it's paired or the API is in
@@ -249,7 +373,9 @@ class NetworkTV extends EventEmitter {
         if (!this.isPaired) return
         const apiDown = this.apiDown
         try {
-            const snapshot = await this.tv.diagnosticsSnapshot?.({ apiDown, includeBackup: apiDown || !!this.tv.hasBackup })
+            // The service is the backup while it's connected
+            const includeBackup = !this.serviceConnected && (apiDown || !!this.tv.hasBackup)
+            const snapshot = await this.tv.diagnosticsSnapshot?.({ apiDown, includeBackup })
             if (snapshot) this.note("snapshot", { reason, power: this.tracker.state, api: this.health.state, screensOn: this.screensOn, ...snapshot })
         } catch (e) {
             this.note("snapshot.failed", { reason, error: e.message })
@@ -289,6 +415,9 @@ class NetworkTV extends EventEmitter {
             standbyOnShutdown: !!this.config.standbyOnShutdown,
             followSleep: this.config.followSleep !== false,
             followInput: this.followInput,
+            useOwnBrightness: this.config.useOwnBrightness !== false,
+            ownBrightness: this.usesOwnBrightness,
+            service: this.getServiceState(),
             screensOffStandbyMinutes: this.screensOffMinutes,
             ambilightStyles: AMBILIGHT_STYLES.map(({ id, group, name }) => ({ id, group, name })),
             backupPaired: !!this.tv?.hasBackup,
@@ -296,6 +425,23 @@ class NetworkTV extends EventEmitter {
             canWake: !!this.config.wakeMacs?.length,
             standbyFailure: this.config.standbyFailure ?? null,
             ...this.status
+        }
+    }
+
+    // What the panel and settings need. Never the token.
+    getServiceState() {
+        const { status, error, info, controls, values } = this.service.getState()
+        return {
+            host: this.config.service?.host ?? "",
+            defaultHost: this.config.host ?? "",
+            port: this.service.port,
+            tokenSet: !!this.serviceToken,
+            status,
+            error,
+            name: info?.name ?? null,
+            version: info?.service_version ?? null,
+            controls: controls.map(({ id, role, type, label, group, writable, min, max, step, unit, options }) => ({ id, role, type, label, group, writable, min, max, step, unit, options })),
+            values
         }
     }
 
@@ -393,7 +539,8 @@ class NetworkTV extends EventEmitter {
 
         let showingPC = false
         try {
-            showingPC = await this.tv.isShowingExternalInput()
+            const viaService = this.serviceShowing()
+            showingPC = (viaService ? viaService === "pc" : await this.tv.isShowingExternalInput())
         } catch (e) {
             this.logOnChange("screensOff", `couldn't check what the TV is showing: ${e.message}`)
         }
@@ -423,14 +570,17 @@ class NetworkTV extends EventEmitter {
 
     // Asked every second. Only while the TV is on, the screens are on and the API is
     // answering, since it's one request each time and the API has locked up before.
+    // While the TV's own service is connected it reports this itself, so no request is made.
     async checkInput() {
         if (this.checkingInput) return
-        if (!this.isPaired || this.tracker.state !== "on" || !this.screensOn || this.apiDown || this.wakeAfterSleep) {
+        const viaService = this.serviceShowing()
+        if (!this.isPaired || this.tracker.state !== "on" || !this.screensOn || (this.apiDown && !viaService) || this.wakeAfterSleep) {
             if (this.tracker.state !== "on" && this.status.showing !== null) this.setShowing(null)
             return
         }
         this.checkingInput = true
         try {
+            if (viaService) return await this.setShowing(viaService)
             this.tv.keepBackupConnected?.()
             // The API keeps saying HDMI while the home screen is opened over it, and only
             // the backup link notices that. The backup link says nothing about apps, which
@@ -533,6 +683,8 @@ class NetworkTV extends EventEmitter {
         if (power === "on") {
             this.wakingUntil = 0
             this.readStateSoon()
+            // It can't be reached in standby, so it's likely back now
+            this.service.retrySoon()
         }
 
         let action = displayActionFor({
@@ -789,7 +941,9 @@ class NetworkTV extends EventEmitter {
         this.tv = null
         this.pairing = null
         this.saveCredentials(null)
-        this.setConfig({ host: "", name: "", wakeMacs: [], displayPath: "", disconnectedAutomatically: false, castSeen: false, ambilightStyle: null, standbyFailure: null })
+        this.serviceToken = null
+        this.saveServiceToken(null)
+        this.setConfig({ host: "", name: "", wakeMacs: [], displayPath: "", disconnectedAutomatically: false, castSeen: false, ambilightStyle: null, standbyFailure: null, service: {}, pcInput: null })
         this.tracker.reset()
         this.health.reset()
         this.status.power = "unknown"
@@ -997,6 +1151,13 @@ class NetworkTV extends EventEmitter {
     }
 
     async toggleMute() {
+        // The service says whether it's muted, so it's set rather than toggled blind
+        const mute = this.service.controlFor("mute")
+        if (this.serviceConnected && mute && this.service.value(mute.id) !== undefined) {
+            const muted = await this.service.setControl(mute.id, !this.service.value(mute.id))
+            if (this.status.muted !== null) this.setStatus({ muted })
+            return
+        }
         await this.apiCommand((tv, options) => tv.sendKey("Mute", options))
         // During an outage it can't be read, so it isn't guessed at
         if (this.status.muted !== null) this.setStatus({ muted: !this.status.muted })
@@ -1017,8 +1178,16 @@ class NetworkTV extends EventEmitter {
         this.readStateSoon()
     }
 
+    // The service takes over from the backup link while it's connected
     async pressButton(button) {
-        await this.apiCommand((tv, options) => tv.pressButton(button, options))
+        const viaService = this.serviceKey(button)
+        if (viaService && this.apiDown) return this.service.runAction(viaService.id, { key: viaService.key })
+        try {
+            await this.apiCommand((tv, options) => tv.pressButton(button, options))
+        } catch (e) {
+            if (!viaService || e.status === "unsupported") throw e
+            await this.service.runAction(viaService.id, { key: viaService.key })
+        }
     }
 
     async sendKey(key, { preferBackup = false } = {}) {

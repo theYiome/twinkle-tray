@@ -30,6 +30,7 @@ const COMMAND_GAP_MS = 100
 // The backup link stays connected, since it's how the TV's home screen is noticed
 const BACKUP_LINGER_MS = 7 * 24 * 60 * 60 * 1000
 const BACKUP_RECONNECT_MS = 15 * 1000
+const BACKUP_RECONNECT_MAX_MS = 30 * 60 * 1000
 
 // Philips' app secret for signing pairing grants. It's the same for every client.
 const PAIRING_KEY = Buffer.from("ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA==", "base64")
@@ -231,12 +232,21 @@ class PhilipsTV {
         }
     }
 
-    // Reconnects the backup link if it dropped, no more often than every 15 seconds
+    // Reconnects the backup link if it dropped. Waits 15 seconds after a failure, doubling
+    // up to 30 minutes while it keeps failing, since on a TV whose link program was
+    // replaced it never comes back.
     keepBackupConnected() {
         if (!this.backup || this.backup.socket || this.backup.connecting) return
         if (Date.now() < (this.backupRetryAt ?? 0)) return
-        this.backupRetryAt = Date.now() + BACKUP_RECONNECT_MS
-        this.backup.connect().catch(() => { })
+        const failures = this.backupFailures ?? 0
+        this.backupRetryAt = Date.now() + Math.min(BACKUP_RECONNECT_MS * 2 ** failures, BACKUP_RECONNECT_MAX_MS)
+        this.backup.connect().then(() => {
+            if (failures >= 3) diagnostics("mqtt.back", { afterFailures: failures })
+            this.backupFailures = 0
+        }, () => {
+            this.backupFailures = failures + 1
+            if (this.backupFailures === 3) diagnostics("mqtt.quiet", { note: "backup link keeps failing; retrying less often" })
+        })
     }
 
     setBackupCredentials(credentials) {
