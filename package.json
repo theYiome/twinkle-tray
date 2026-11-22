@@ -83,6 +83,7 @@
       "src/DisplayDetection.js",
       "src/WorkerStop.js",
       "src/TitanMqtt.js",
+      "src/DisplayControlClient.js",
       "src/TVDiagnostics.js",
       "src/NightLight.js",
       "src/DisplayLayouts.js",
