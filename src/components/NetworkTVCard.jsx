@@ -77,6 +77,11 @@ export default function NetworkTVCard({ T }) {
     const ownBrightness = (tv.ownBrightness ? serviceControl("brightness") : null)
     const pictureMode = serviceControl("picture_mode")
     const screenOff = serviceControl("screen_off")
+    // Ambilight and sound style through the TV's own service, when it offers them
+    const ambilightMode = serviceControl("ambilight_mode")
+    const ambilightLevel = serviceControl("ambilight_brightness")
+    const soundMode = serviceControl("sound_mode")
+    const ambilightOn = (ambilightMode ? (serviceValue(ambilightMode) ?? "off") !== "off" : !!tv.ambilight)
     const serviceMute = serviceControl("mute")
     // Only when the TV's API doesn't give the volume, so there's never two sliders
     const serviceVolume = (tv.volume === null ? serviceControl("volume") : null)
@@ -117,7 +122,7 @@ export default function NetworkTVCard({ T }) {
                     {display ? <IconButton icon="&#xE7F4;" label={display.active ? T.t("PANEL_TV_DISCONNECT") : T.t("PANEL_TV_CONNECT")} active={display.active} onClick={() => run("display.setActive", { key: display.key, active: !display.active })} /> : null}
                     {display?.mirroredWith?.length ? <IconButton icon="&#xE9A6;" label={T.t("PANEL_TV_EXTEND")} onClick={() => run("display.setActive", { key: display.key, active: true, extend: true })} /> : null}
                     {display?.active && display.hdr !== "unsupported" ? <IconButton icon="&#xE790;" label={T.t("PANEL_TV_HDR")} active={display.hdr === "on"} onClick={() => run("display.setHDR", { key: display.key, on: display.hdr !== "on" })} /> : null}
-                    <IconButton icon="&#xE793;" label={T.t("PANEL_TV_AMBILIGHT")} active={!!tv.ambilight} expanded={showAmbilight} disabledReason={unavailableReason} onClick={() => toggleSheet("ambilight")} />
+                    <IconButton icon="&#xE793;" label={T.t("PANEL_TV_AMBILIGHT")} active={ambilightOn} expanded={showAmbilight} disabledReason={ambilightMode ? undefined : unavailableReason} onClick={() => toggleSheet("ambilight")} />
                     <IconButton icon="&#xE7C2;" label={T.t("PANEL_TV_REMOTE")} expanded={showRemote} disabledReason={keysReason} onClick={() => toggleSheet("remote")} />
                     {screenOff ? <IconButton icon="&#xE708;" label={screenOff.label || T.t("PANEL_TV_SCREEN_OFF")} active={!!serviceValue(screenOff)} onClick={() => setServiceValue(screenOff, !serviceValue(screenOff))} /> : null}
                     {canShowPC ? <IconButton icon="&#xE7F8;" label={T.t("PANEL_TV_SHOW_PC")} onClick={() => run("tv.showPC")} /> : null}
@@ -132,12 +137,41 @@ export default function NetworkTVCard({ T }) {
                     </select>
                 </div>
             ) : null}
+            {ready && soundMode ? (
+                <div className="feature-row" title={soundMode.label}>
+                    <div className="feature-icon"><span className="icon vfix">&#xE8D6;</span></div>
+                    <select className="tv-select" aria-label={soundMode.label} value={serviceValue(soundMode) ?? ""} onChange={e => setServiceValue(soundMode, e.target.value)}>
+                        {(soundMode.options ?? []).some(option => option.value === serviceValue(soundMode)) ? null : <option value="">{soundMode.label}</option>}
+                        {(soundMode.options ?? []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                </div>
+            ) : null}
             {showRemote ? (
                 <div className="tv-remote" role="group" aria-label={T.t("PANEL_TV_REMOTE")}>
                     {REMOTE_BUTTONS.map(({ button, icon, label }) => <div key={button} className={`tv-remote-${button}`}><IconButton icon={icon} label={T.t(label)} onClick={() => run("tv.remote", { button })} /></div>)}
                 </div>
             ) : null}
-            {showAmbilight ? (
+            {showAmbilight && ambilightMode ? (
+                <div className="tv-sheet ambilight-sheet" role="group" aria-label={ambilightMode.label || T.t("PANEL_TV_AMBILIGHT")}>
+                    <div className="tv-sheet-header">
+                        <span>{ambilightMode.label || T.t("PANEL_TV_AMBILIGHT")}</span>
+                    </div>
+                    <div className="ambilight-group">
+                        <div className="ambilight-chips">
+                            {(ambilightMode.options ?? []).map(option => (
+                                <button type="button" key={option.value} className="ambilight-chip" aria-pressed={serviceValue(ambilightMode) === option.value} onClick={() => setServiceValue(ambilightMode, option.value)}>{option.label}</button>
+                            ))}
+                        </div>
+                    </div>
+                    {ambilightLevel && typeof serviceValue(ambilightLevel) === "number" ? (
+                        <div className="feature-row" title={ambilightLevel.label}>
+                            <div className="feature-icon"><span className="icon vfix">&#xE793;</span></div>
+                            <Slider label={ambilightLevel.label} level={serviceValue(ambilightLevel)} min={ambilightLevel.min ?? 0} max={ambilightLevel.max ?? 10} onChange={value => sendServiceValue({ id: ambilightLevel.id, value })} scrollAmount={ambilightLevel.step || 1} syncLevel={true} />
+                        </div>
+                    ) : null}
+                </div>
+            ) : null}
+            {showAmbilight && !ambilightMode ? (
                 <div className="tv-sheet ambilight-sheet" role="group" aria-label={T.t("PANEL_TV_AMBILIGHT")}>
                     <div className="tv-sheet-header">
                         <span>{T.t("PANEL_TV_AMBILIGHT")}</span>
