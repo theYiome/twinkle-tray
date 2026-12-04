@@ -76,6 +76,7 @@ export default function NetworkTVCard({ T }) {
     const setServiceValue = (entry, value) => run("tv.serviceControl", { id: entry.id, value })
     const ownBrightness = (tv.ownBrightness ? serviceControl("brightness") : null)
     const pictureMode = serviceControl("picture_mode")
+    const peakLight = serviceControl("peak_light")
     const screenOff = serviceControl("screen_off")
     // Ambilight and sound style through the TV's own service, when it offers them
     const ambilightMode = serviceControl("ambilight_mode")
@@ -134,6 +135,15 @@ export default function NetworkTVCard({ T }) {
                     <select className="tv-select" aria-label={pictureMode.label} value={serviceValue(pictureMode) ?? ""} onChange={e => setServiceValue(pictureMode, e.target.value)}>
                         {serviceValue(pictureMode) === undefined ? <option value="">{pictureMode.label}</option> : null}
                         {(pictureMode.options ?? []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select>
+                </div>
+            ) : null}
+            {ready && peakLight ? (
+                <div className="feature-row" title={peakLight.label}>
+                    <div className="feature-icon"><span className="icon vfix">&#xE706;</span></div>
+                    <select className="tv-select" aria-label={peakLight.label} value={serviceValue(peakLight) ?? ""} onChange={e => setServiceValue(peakLight, e.target.value)}>
+                        {(peakLight.options ?? []).some(option => option.value === serviceValue(peakLight)) ? null : <option value="">{peakLight.label}</option>}
+                        {(peakLight.options ?? []).map(option => <option key={option.value} value={option.value}>{peakLight.label}: {option.label}</option>)}
                     </select>
                 </div>
             ) : null}
