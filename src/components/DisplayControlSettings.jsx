@@ -158,7 +158,7 @@ function DisplayService({ T, tv }) {
                     <input type="number" min="1" max="65535" value={port} aria-label={T.t("SETTINGS_TV_SERVICE_PORT")} placeholder={T.t("SETTINGS_TV_SERVICE_PORT")} style={{ width: "90px" }} onChange={e => setPort(e.target.value)} />
                 </div>
                 <div className="input-row display-control-row">
-                    <input type="password" autoComplete="off" value={token} aria-label={T.t("SETTINGS_TV_SERVICE_TOKEN")} placeholder={service.tokenSet ? T.t("SETTINGS_TV_SERVICE_TOKEN_SAVED") : T.t("SETTINGS_TV_SERVICE_TOKEN")} title={T.t("SETTINGS_TV_SERVICE_TOKEN_TIP")} onChange={e => setToken(e.target.value)} />
+                    <input type="password" autoComplete="off" value={token} aria-label={T.t("SETTINGS_TV_SERVICE_TOKEN_FIELD")} placeholder={service.tokenSet ? T.t("SETTINGS_TV_SERVICE_TOKEN_SAVED") : T.t("SETTINGS_TV_SERVICE_TOKEN_FIELD")} title={T.t("SETTINGS_TV_SERVICE_TOKEN_TIP")} onChange={e => setToken(e.target.value)} />
                     {button(T.t("SETTINGS_TV_SERVICE_SAVE"), save, true)}
                     {button(T.t("SETTINGS_TV_SERVICE_TEST"), test)}
                     {service.tokenSet ? button(T.t("SETTINGS_TV_SERVICE_REMOVE"), () => run("tv.serviceConfigure", { token: "" })) : null}

@@ -108,6 +108,7 @@
     "SETTINGS_TV_SERVICE_CONNECTING": "Connecting...",
     "SETTINGS_TV_SERVICE_OFFLINE": "Offline",
     "SETTINGS_TV_SERVICE_TOKEN": "Wrong token",
+    "SETTINGS_TV_SERVICE_TOKEN_FIELD": "Token",
     "SETTINGS_TV_SERVICE_OFF": "Off",
     "SETTINGS_TV_SERVICE_ADDRESS": "Address",
     "SETTINGS_TV_SERVICE_ADDRESS_TIP": "Leave empty to use the TV's address",
