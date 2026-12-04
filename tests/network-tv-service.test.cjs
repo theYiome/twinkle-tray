@@ -92,3 +92,45 @@ test('remote buttons and mute go through the service', async () => {
     await tv.toggleMute()
     assert.deepEqual(service.writes.at(-1), { id: 'mute', value: true })
 })
+
+test('the service power sensor beats an open Cast port', async () => {
+    const { PowerTracker } = require(path.join(__dirname, '..', 'src', 'NetworkTV'))
+    const tracker = new PowerTracker()
+    tracker.update({ apiReachable: true, castOpen: true, expected: 'on' })
+    assert.equal(tracker.state, 'on')
+    // Cast still open, but the service says standby: confirmed like any other reading
+    assert.equal(tracker.update({ apiReachable: true, castOpen: true, servicePower: 'standby' }), null)
+    assert.equal(tracker.update({ apiReachable: true, castOpen: true, servicePower: 'standby' }), 'standby')
+    // Nothing usable from the service: the Cast port decides again
+    tracker.update({ apiReachable: true, castOpen: true, servicePower: null })
+    assert.equal(tracker.update({ apiReachable: true, castOpen: true, servicePower: 'unknown' }), 'on')
+
+    const service = stubService({ power: 'standby' })
+    service.controls.push({ id: 'power', role: 'power', type: 'sensor', writable: false })
+    const tv = makeTV(service)
+    tv.tv = { isOn: async () => true }
+    assert.equal(tv.servicePower(), 'standby')
+    assert.equal(await tv.isTVOn(), false)
+    service.values.power = 'on'
+    assert.equal(await tv.isTVOn(), true)
+    service.connected = false
+    assert.equal(tv.servicePower(), null)
+    tv.tv.isOn = async () => false
+    assert.equal(await tv.isTVOn(), false, 'not connected: the Cast port')
+})
+
+test('a PC going to sleep leaves a TV the service calls standby alone', () => {
+    const service = stubService({ power: 'standby' })
+    service.controls.push({ id: 'power', role: 'power', type: 'sensor', writable: false })
+    const tv = makeTV(service)
+    tv.tracker.state = 'on'          // what an open Cast port made of a TV in standby on 2026-12-03
+    tv.handleSuspend()
+    assert.equal(tv.wakeAfterSleep, false, 'no standby key, so no wake when the PC returns')
+
+    const service2 = stubService({ power: 'on' })
+    service2.controls.push({ id: 'power', role: 'power', type: 'sensor', writable: false })
+    const tv2 = makeTV(service2)
+    tv2.tracker.state = 'on'
+    tv2.handleSuspend()
+    assert.equal(tv2.wakeAfterSleep, true, 'a TV that is on still goes to standby with the PC')
+})

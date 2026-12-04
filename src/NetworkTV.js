@@ -54,9 +54,12 @@ class PowerTracker {
     }
 
     // Returns the new state if it changed, otherwise null. A reading that matches what
-    // was just asked of the TV doesn't need confirming.
-    update({ apiReachable, castOpen, expected = null }) {
-        const reading = (castOpen ? "on" : (apiReachable ? "standby" : "unreachable"))
+    // was just asked of the TV doesn't need confirming. What the TV's own service says
+    // ("on" or "standby") comes first: the Cast port can stay open in standby, for
+    // example after the TV's Wi-Fi reconnects, and that once made a PC going to sleep
+    // switch the TV on with the standby key.
+    update({ apiReachable, castOpen, servicePower = null, expected = null }) {
+        const reading = (servicePower === "on" || servicePower === "standby") ? servicePower : (castOpen ? "on" : (apiReachable ? "standby" : "unreachable"))
         if (reading === this.state) {
             this.pending = null
             this.pendingCount = 0
@@ -311,6 +314,21 @@ class NetworkTV extends EventEmitter {
         return this.service.setControl(control.id, level)
     }
 
+    // "on" or "standby" from the service's power sensor, or null if it doesn't say
+    servicePower() {
+        const control = this.service.controlFor("power")
+        if (!this.serviceConnected || !control) return null
+        const value = this.service.value(control.id)
+        return (value === "on" || value === "standby") ? value : null
+    }
+
+    // The service when it says, otherwise the Cast port
+    async isTVOn() {
+        const viaService = this.servicePower()
+        if (viaService) return viaService === "on"
+        return this.tv.isOn()
+    }
+
     // "pc" or "tv" from the service's input control, or null if it doesn't say.
     // "other" is the TV's own home screen or an app.
     serviceShowing() {
@@ -487,7 +505,7 @@ class NetworkTV extends EventEmitter {
 
         this.expireChange()
         const expected = { on: "on", off: "standby" }[this.status.changing] ?? null
-        const power = this.tracker.update({ apiReachable, castOpen, expected })
+        const power = this.tracker.update({ apiReachable, castOpen, servicePower: this.servicePower(), expected })
         if (power) await this.handlePowerChange(power)
 
         // The TV never came up, so treat it as the standby that it is
@@ -547,7 +565,7 @@ class NetworkTV extends EventEmitter {
         this.note("screensOff.check", { showingPC })
         if (this.screensOn) return
         if (!showingPC || Date.now() < this.wakingUntil) return this.startScreensOffTimer()
-        if (!(await this.tv.isOn()) || this.screensOn) return
+        if (!(await this.isTVOn()) || this.screensOn) return
 
         this.wakeAfterSleep = true
         try {
@@ -988,9 +1006,9 @@ class NetworkTV extends EventEmitter {
     // trying until the TV answers or the grace period runs out.
     async wakeUntilOn() {
         if (!this.isPaired || !this.config.wakeMacs?.length) return
-        if (await this.tv.isOn()) return
+        if (await this.isTVOn()) return
         const giveUpAt = Date.now() + WAKE_GRACE_MS
-        while (Date.now() < giveUpAt && !(await this.tv.isOn())) {
+        while (Date.now() < giveUpAt && !(await this.isTVOn())) {
             await this.setPower(true)
             await new Promise(resolve => setTimeout(resolve, WAKE_RETRY_MS))
         }
@@ -1004,9 +1022,9 @@ class NetworkTV extends EventEmitter {
 
     // A TV that was already off when the PC went to sleep stays off when it wakes
     handleSuspend() {
-        this.note("pc.suspend", { power: this.tracker.state, api: this.health.state })
+        this.note("pc.suspend", { power: this.tracker.state, service: this.servicePower(), api: this.health.state })
         // It may still look like it's on after being sent to standby for the screens
-        if (this.config.followSleep !== false && this.tracker.state === "on" && !this.wakeAfterSleep) {
+        if (this.config.followSleep !== false && this.tracker.state === "on" && this.servicePower() !== "standby" && !this.wakeAfterSleep) {
             this.wakeAfterSleep = true
             const sent = this.sendStandbyAndWait()
             console.log("NetworkTV: TV sent to standby for sleep:", sent)
@@ -1039,7 +1057,7 @@ class NetworkTV extends EventEmitter {
     standbyBeforeExit() {
         // It may still look like it's on after being sent to standby for the screens
         if (!this.config.standbyOnShutdown || this.wakeAfterSleep) return false
-        const wasOn = this.tracker.state === "on"
+        const wasOn = this.tracker.state === "on" && this.servicePower() !== "standby"
         const sent = this.sendStandbyAndWait()
         if (wasOn) this.recordStandbyResult(sent, "shutdown")
         return sent
@@ -1065,6 +1083,11 @@ class NetworkTV extends EventEmitter {
     // key, since it's a toggle that could wake one in standby.
     sendStandbyAndWait() {
         if (!this.isPaired || this.tracker.state !== "on") return false
+        // The service hears the TV's own power events, so it isn't fooled by a Cast port left open
+        if (this.servicePower() === "standby") {
+            this.note("standby.skipped", { reason: "the service says the TV is in standby" })
+            return false
+        }
         const done = new Int32Array(new SharedArrayBuffer(4))
         const worker = new Worker(path.join(__dirname, "TVStandbyWorker.js"), {
             workerData: { host: this.tv.host, deviceId: this.tv.deviceId, authKey: this.tv.authKey, backup: this.tv.backupCredentials, apiDown: this.apiDown, diagnosticsPath: this.diagnosticsPath, done }
